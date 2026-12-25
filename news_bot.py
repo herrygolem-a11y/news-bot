@@ -1,13 +1,13 @@
-import os
-import urllib.request
-import urllib.parse
-import xml.etree.ElementTree as ET
 import json
+import os
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
 FEED_URL = "https://feeds.bbci.co.uk/news/world/rss.xml"
-STATE_FILE = "posted_links.json"
+STATE_FILE = "posted_links_mm.json"
 
 
 def load_posted():
@@ -20,6 +20,27 @@ def load_posted():
 def save_posted(links):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(list(links)[-200:], f, ensure_ascii=False, indent=2)
+
+
+def translate_to_burmese(text):
+    if not text:
+        return ""
+    query = urllib.parse.urlencode({
+        "client": "gtx",
+        "sl": "en",
+        "tl": "my",
+        "dt": "t",
+        "q": text,
+    })
+    url = f"https://translate.googleapis.com/translate_a/single?{query}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            translated = "".join(part[0] for part in data[0] if part and part[0])
+            return translated.strip() or text
+    except Exception:
+        return text
 
 
 def send_telegram(text):
@@ -53,14 +74,15 @@ def main():
             new_items.append((title, link))
 
     for title, link in reversed(new_items[:3]):
-        msg = f"🌍 World News\n\n{title}\n{link}"
+        title_mm = translate_to_burmese(title)
+        msg = f"🌍 ကမ္ဘာ့သတင်း\n\n{title_mm}\n{link}"
         send_telegram(msg)
         posted.add(link)
 
     save_posted(posted)
-    print(f"Posted {min(len(new_items), 3)} news item(s).")
+    print(f"Posted {min(len(new_items), 3)} Burmese news item(s).")
 
 
 if __name__ == "__main__":
     main()
-  
+    
