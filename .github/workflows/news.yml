@@ -1,24 +1,25 @@
 name: Auto News Bot
 
 on:
-  schedule:
-    - cron: "*/30 * * * *"
   workflow_dispatch:
+  schedule:
+    - cron: "0 */3 * * *"
+
+permissions:
+  contents: write
 
 jobs:
-  run:
+  run-bot:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: python news_bot.py
+          python-version: "3.11"
+      - name: Run news bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-        permissions:
-  contents: write
-  
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python news_bot.py
+        
