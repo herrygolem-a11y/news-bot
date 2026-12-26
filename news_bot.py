@@ -114,7 +114,5 @@ def send_telegram(category: str, title_mm: str, title_en: str, link: str) -> boo
             "disable_web_page_preview": "false",
         }
     ).encode("utf-8")
-
-    try:
         req = urllib.request.Request
         
