@@ -1,163 +1,120 @@
-import base64
+import html
 import json
 import os
+import re
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHANNEL_ID = os.environ["CHANNEL_ID"]
 STATE_FILE = "posted_links_mm.json"
+MAX_PER_FEED = 2  # တစ်ကြိမ် run ရင် ကဏ္ဍတစ်ခုကနေ အများဆုံး တင်မယ့် သတင်းအရေအတွက်
 
 FEEDS = [
-    ("🌍 နိုင်ငံတကာသတင်း", "https://feeds.bbci.co.uk/news/world/rss.xml"),
-    ("🎮 ဂိမ်းသတင်း", "https://www.ign.com/feeds/articles/games"),
-    ("🎬 Movie သတင်း", "https://variety.com/v/film/feed/"),
-    ("🚗 ကားသတင်း", "https://www.caranddriver.com/rss/all.xml/"),
-    ("🏍️ ဆိုင်ကယ်သတင်း", "https://www.cycleworld.com/arc/outboundfeeds/rss/"),
+    ("🌍 International", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+    ("🎮 Gaming", "https://feeds.feedburner.com/ign/all"),
+    ("🤖 AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
+    ("💰 Economy", "https://feeds.bbci.co.uk/news/business/rss.xml"),
+    ("🎬 Movies", "https://variety.com/v/film/feed/"),
+    ("🚗 Cars", "https://www.caranddriver.com/rss/all.xml/"),
+    ("🏍 Motorcycles", "https://www.rideapart.com/rss/articles/all/"),
 ]
 
-
-def load_posted():
-    if os.path.exists(STATE_FILE):
-        try:
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list):
-                    return data
-        except Exception:
-            pass
-    return []
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+}
 
 
-def save_posted_local(links):
-    trimmed = links[-400:]
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(trimmed, f, ensure_ascii=False, indent=2)
-    return trimmed
-
-
-def sync_state_to_github(links):
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    branch = os.environ.get("GITHUB_REF_NAME", "main").strip()
-    if not repo or not token:
-        return
-
-    api_url = f"https://api.github.com/repos/{repo}/contents/{STATE_FILE}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "news-bot",
-    }
-
-    sha = None
+def load_posted() -> list[str]:
+    if not os.path.exists(STATE_FILE):
+        return []
     try:
-        req = urllib.request.Request(f"{api_url}?ref={urllib.parse.quote(branch)}", headers=headers)
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            info = json.loads(resp.read().decode("utf-8"))
-            sha = info.get("sha")
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
     except Exception:
-        sha = None
-
-    content_bytes = json.dumps(links, ensure_ascii=False, indent=2).encode("utf-8")
-    payload = {
-        "message": "Update posted_links_mm.json",
-        "content": base64.b64encode(content_bytes).decode("ascii"),
-        "branch": branch,
-    }
-    if sha:
-        payload["sha"] = sha
-
-    req = urllib.request.Request(
-        api_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={**headers, "Content-Type": "application/json"},
-        method="PUT",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20):
-            pass
-    except Exception as e:
-        print(f"State sync skipped: {e}")
+        return []
 
 
-def translate_to_burmese(text):
+def save_posted(links: list[str]) -> None:
+    # ဖိုင်အရမ်းမကြီးအောင် နောက်ဆုံး ၁၀၀၀ ခုပဲ ထိန်းထားမယ်
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(links[-1000:], f, ensure_ascii=False, indent=2)
+
+
+def clean_text(text: str) -> str:
+    text = html.unescape(text or "")
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def translate_to_mm(text: str) -> str:
     if not text:
         return ""
-    query = urllib.parse.urlencode({
-        "client": "gtx",
-        "sl": "en",
-        "tl": "my",
-        "dt": "t",
-        "q": text,
-    })
-    url = f"https://translate.googleapis.com/translate_a/single?{query}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        q = urllib.parse.quote(text)
+        url = (
+            "https://translate.googleapis.com/translate_a/single"
+            f"?client=gtx&sl=auto&tl=my&dt=t&q={q}"
+        )
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            translated = "".join(part[0] for part in data[0] if part and part[0])
-            return translated.strip() or text
+        translated = "".join(part[0] for part in data[0] if part and part[0])
+        return translated.strip() or text
     except Exception:
         return text
 
 
-def fetch_feed_items(feed_url):
-    req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        xml_data = resp.read()
-    root = ET.fromstring(xml_data)
+def fetch_feed(category: str, url: str) -> list[dict]:
     items = []
-    for item in root.findall(".//item"):
-        title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
-        if link:
-            items.append((title, link))
+    try:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+
+        # RSS <item>
+        for item in root.findall(".//item")[:10]:
+            title = clean_text(item.findtext("title", ""))
+            link = clean_text(item.findtext("link", ""))
+            if title and link:
+                items.append({"category": category, "title": title, "link": link})
+
+        # Atom <entry> fallback
+        if not items:
+            ns = {"atom": "http://www.w3.org/2005/Atom"}
+            for entry in root.findall(".//atom:entry", ns)[:10]:
+                title = clean_text(entry.findtext("atom:title", "", ns))
+                link_el = entry.find("atom:link", ns)
+                link = link_el.attrib.get("href", "").strip() if link_el is not None else ""
+                if title and link:
+                    items.append({"category": category, "title": title, "link": link})
+
+    except Exception as e:
+        print(f"[Feed failed] {category} ({url}): {e}")
     return items
 
 
-def send_telegram(text):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    data = urllib.parse.urlencode({
-        "chat_id": CHANNEL_ID,
-        "text": text,
-        "disable_web_page_preview": "false",
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return resp.read().decode("utf-8")
+def send_telegram(category: str, title_mm: str, title_en: str, link: str) -> bool:
+    api_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    msg = (
+        f"<b>{html.escape(category)}</b>\n\n"
+        f"{html.escape(title_mm)}\n"
+        f"<i>{html.escape(title_en)}</i>\n\n"
+        f"🔗 {html.escape(link)}"
+    )
+    payload = urllib.parse.urlencode(
+        {
+            "chat_id": CHANNEL_ID,
+            "text": msg,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": "false",
+        }
+    ).encode("utf-8")
 
-
-def main():
-    if not BOT_TOKEN or not CHANNEL_ID:
-        raise RuntimeError("Missing BOT_TOKEN or CHANNEL_ID")
-
-    posted_list = load_posted()
-    posted_set = set(posted_list)
-    total_posted = 0
-
-    for label, feed_url in FEEDS:
-        try:
-            items = fetch_feed_items(feed_url)
-        except Exception as e:
-            print(f"Feed failed ({label}): {e}")
-            continue
-
-        new_items = [(t, l) for (t, l) in items if l not in posted_set]
-        for title, link in reversed(new_items[:1]):  # 1 fresh item per category per run
-            title_mm = translate_to_burmese(title)
-            msg = f"{label}\n\n{title_mm}\n{link}"
-            send_telegram(msg)
-            posted_list.append(link)
-            posted_set.add(link)
-            total_posted += 1
-
-    posted_list = save_posted_local(posted_list)
-    sync_state_to_github(posted_list)
-    print(f"Posted {total_posted} news item(s) across categories.")
-
-
-if __name__ == "__main__":
-    main()
-    
+    try:
+        req = urllib.request.Request
+        
